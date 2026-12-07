@@ -175,6 +175,9 @@ Fuerza subir YA la cola a la nube (además del loop automático cada 30s).
   **falla en selfies de webcam de cerca** (falso spoof, score 0.005 — sensible a encuadre/dominio).
   **Default OFF.** Requiere un **spike de validación** con capturas a distancia de kiosko (o
   re-afinar/cambiar de modelo). No shippear un liveness que rechaza gente real.
+  > 2026-12-07: `score_real≈0.005` es exactamente la firma del bug de `/255` (el modelo ve una
+  > imagen casi negra). El default de `ANTISPOOF_DIV255` ya es `false` en el servicio; con eso
+  > las muestras de Silent-Face dan real=0.99 / foto=0.001. Re-probar antes de descartar el modelo.
 - **Refresco periódico del roster:** hoy es manual (`/kiosk/roster/sync`). Agregar un scheduler
   (como el de sync) para bajar altas nuevas cada X. Cambio chico.
 - **Enrolamiento offline** desde el desktop: reusar `POST /off_sync/enrolamientos` + un endpoint

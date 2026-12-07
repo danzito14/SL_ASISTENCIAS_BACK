@@ -67,9 +67,9 @@ services:
       # COMPLETO → MiniFASNet obtiene su contexto 2.7×. Con recortes daba falso spoof.
       ANTISPOOFING_ACTIVO: ${KIOSK_ANTISPOOF:-true}
       ANTISPOOF_UMBRAL: ${KIOSK_ANTISPOOF_UMBRAL:-0.6}
-      # CRÍTICO: estos dos definen el PREPROCESAMIENTO del MiniFASNet. Sin ellos el
-      # servicio usa su default DIV255=true y el modelo devuelve basura → marca spoof a
-      # TODO (cara real incluida). Los valores validados en prod son 1 / false.
+      # Estos dos definen el PREPROCESAMIENTO del MiniFASNet. Con DIV255=true el modelo
+      # devuelve basura → marca spoof a TODO (cara real incluida). El default del servicio
+      # ya es false (corregido 2026-12-07); se dejan explícitos igual que en prod (1 / false).
       ANTISPOOF_REAL_INDEX: ${KIOSK_ANTISPOOF_REAL_INDEX:-1}
       ANTISPOOF_DIV255: ${KIOSK_ANTISPOOF_DIV255:-false}
       # Gate de calidad OFF por default (como la nube), para no rechazar planos generales

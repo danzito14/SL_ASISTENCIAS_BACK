@@ -31,9 +31,16 @@ Pesos originales (`.pth`) por si quieres convertirlos tú:
 
 ## Preprocesamiento que aplica el servicio
 
-Recorte de la cara con la escala del nombre → resize a 80×80 → **BGR**, `/255`,
-NCHW → softmax de 3 clases. Si tu modelo usa otro orden de clases (a veces el
-índice 0 es "real" en vez del 1), ajusta `ANTISPOOF_REAL_INDEX` en el `.env`.
+Recorte de la cara con la escala del nombre → resize a 80×80 → **BGR crudo 0-255
+(SIN `/255`)**, NCHW → softmax de 3 clases. Si tu modelo usa otro orden de clases
+(a veces el índice 0 es "real" en vez del 1), ajusta `ANTISPOOF_REAL_INDEX` en el `.env`.
+
+> **Ojo con `/255`:** el MiniFASNet de Silent-Face se entrenó con píxeles 0-255. Si se
+> divide entre 255 el modelo ve una imagen casi negra y responde "spoof" para TODOS
+> (cara real incluida, `score_real≈0.005`). Verificado 2026-12-07 con las muestras del
+> repo original: sin `/255` real=0.99 y foto=0.001; con `/255` todo sale spoof.
+> Por eso `ANTISPOOF_DIV255` es `false` por defecto. El APK usa el mismo modelo y el
+> mismo preprocesamiento (`SpoofRunner.java`).
 
 ## Activar y calibrar
 
@@ -41,7 +48,8 @@ En el `.env`:
 ```
 ANTISPOOFING_ACTIVO=true
 ANTISPOOF_REAL_INDEX=1     # cambia a 0 si tu modelo invierte las clases
-ANTISPOOF_UMBRAL=0.0       # súbelo (p. ej. 0.6) para ser más estricto
+ANTISPOOF_UMBRAL=0.6       # confianza mínima de "real" (0.0 = solo argmax)
+ANTISPOOF_DIV255=false     # NO poner en true (ver arriba)
 ```
 
 Al hacer un acceso, el log imprime `Anti-spoof: probs=[...] label=... score_real=...`.

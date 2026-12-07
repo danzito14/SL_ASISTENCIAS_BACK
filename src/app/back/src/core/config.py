@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     ANTISPOOF_MODEL_DIR: str = "models/antispoof"  # Carpeta con los .onnx (relativa a back_py)
     ANTISPOOF_UMBRAL:    float = 0.0               # Confianza mínima de "real" (0 = solo argmax)
     ANTISPOOF_REAL_INDEX: int = 1                  # Índice de la clase "real" en el softmax (calibrar)
-    ANTISPOOF_DIV255: bool = True                  # /255 (garciafido/original). yakhyo NO divide → false
+    ANTISPOOF_DIV255: bool = False                 # MiniFASNet va SIN /255 (con /255 marca spoof a todos)
 
     @property
     def media_base_dir(self) -> str:
