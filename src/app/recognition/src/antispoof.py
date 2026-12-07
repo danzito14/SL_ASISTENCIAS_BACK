@@ -26,7 +26,7 @@ def _softmax(x: np.ndarray) -> np.ndarray:
 
 class AntiSpoofService:
 
-    def __init__(self, model_dir: str, umbral: float = 0.0, real_index: int = 1, div255: bool = True):
+    def __init__(self, model_dir: str, umbral: float = 0.0, real_index: int = 1, div255: bool = False):
         self._model_dir = model_dir
         self._umbral = umbral
         self._real_index = real_index

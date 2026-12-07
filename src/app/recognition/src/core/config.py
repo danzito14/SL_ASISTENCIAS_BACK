@@ -27,7 +27,10 @@ class Settings(BaseSettings):
     ANTISPOOF_MODEL_DIR: str = "models/antispoof"
     ANTISPOOF_UMBRAL:    float = 0.0
     ANTISPOOF_REAL_INDEX: int = 1
-    ANTISPOOF_DIV255: bool = True
+    # MiniFASNet (Silent-Face) espera BGR CRUDO 0-255. Con /255 ve una imagen casi negra y
+    # responde "spoof" (~0.005 real) para TODOS, cara real incluida. Verificado 2026-12-07
+    # con las muestras de Silent-Face: sin /255 real=0.99 vs foto=0.001. NO poner en True.
+    ANTISPOOF_DIV255: bool = False
 
     # ── Gate de CALIDAD del frame en el camino de reconocimiento ─────────────────
     # Descarta frames malos (borrosos, cara cortada, muy lejos, detección débil) ANTES
