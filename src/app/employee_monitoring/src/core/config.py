@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     SYNC_COM_TEST_INTERVAL_MIN: int = 0
     SYNC_BATCH_SIZE:       int = 500               # tamaño de lote de upsert
     SYNC_RECOG_CONCURRENCY: int = 4                # llamadas paralelas a recognition
+    # Recuperar rostros perdidos (foto 'ok' sin embedding) SOLO en las corridas que
+    # ARRANCAN en estas horas locales (SYNC_TZ): es carga extra de recognition y no
+    # debe frenar las fotos nuevas del día. Formato: "0-6" (rango inclusivo), "2,3" o
+    # mezcla "0-2,4". Vacío = nunca. Default: madrugada (atrapa las corridas de 2 y 3).
+    SYNC_RECUPERAR_ROSTROS_HORAS: str = "0-6"
 
     # JWT — employee_monitoring NO emite ni valida tokens; el gateway valida el JWT.
     JWT_SECRET: str | None = os.getenv("JWT_SECRET")
@@ -121,6 +126,23 @@ class Settings(BaseSettings):
     @property
     def cloudinary_activo(self) -> bool:
         return bool(self.CLOUD_NAME_CLODINARY and self.API_KEY_CLODINARY and self.API_SECRET_CLODINARY)
+
+    @property
+    def recuperar_rostros_horas(self) -> set[int]:
+        """SYNC_RECUPERAR_ROSTROS_HORAS ("0-6", "2,3", "0-2,4") → set de horas 0..23.
+        Un trozo mal escrito se ignora (no tumba el arranque)."""
+        horas: set[int] = set()
+        for trozo in self.SYNC_RECUPERAR_ROSTROS_HORAS.split(","):
+            trozo = trozo.strip()
+            try:
+                if "-" in trozo:
+                    a, b = (int(x) for x in trozo.split("-", 1))
+                    horas.update(range(a, b + 1))
+                elif trozo:
+                    horas.add(int(trozo))
+            except ValueError:
+                continue
+        return {h for h in horas if 0 <= h <= 23}
 
     @property
     def foto_extensiones_list(self) -> list[str]:
