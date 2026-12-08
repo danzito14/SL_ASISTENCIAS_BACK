@@ -411,6 +411,7 @@ services:
       SYNC_CRON_COM: ${SYNC_CRON_COM:-2,14}            # comercial 02:00 y 14:00
       SYNC_CRON_AGRICOLA: ${SYNC_CRON_AGRICOLA:-3,15}  # agrícola 03:00 y 15:00
       SYNC_COM_TEST_INTERVAL_MIN: ${SYNC_COM_TEST_INTERVAL_MIN:-0}  # 0 = cron normal (prod); >0 = comercial cada N min (prueba)
+      SYNC_RECUPERAR_ROSTROS_HORAS: ${SYNC_RECUPERAR_ROSTROS_HORAS:-0-6}  # horas en que se re-registran rostros perdidos (madrugada)
     # Sin 'ports': es INTERNO (sync por scheduler + admin). El scheduler corre solo
     # (cron interno, sin HTTP). Para exponer /emp_sync por el gateway, descomenta las
     # labels traefik de abajo. Para depurar local, descomenta el port temporalmente.

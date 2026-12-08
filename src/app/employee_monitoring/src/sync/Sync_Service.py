@@ -9,6 +9,9 @@ Por cada origen (nómina):
   4. fase de fotos (salvo solo_datos): por SFTP detecta foto nueva/cambiada, valida
      localmente, extrae embedding vía recognition (en paralelo) y crea/reemplaza el
      embedding. Lo que no pasa va a fotos_pendientes con su motivo (no aborta el lote).
+     En las corridas de madrugada (SYNC_RECUPERAR_ROSTROS_HORAS) también reprocesa la
+     foto SIN cambio de quien quedó 'ok' pero ya no tiene embedding (re-insertado tras
+     un borrado en cascada, o rostro borrado en el panel).
   5. baja lógica de desaparecidos (visto=False).
 
 Tolerante a fallos: una foto que falla solo va a fotos_pendientes; un origen caído se
@@ -18,8 +21,9 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
@@ -50,6 +54,9 @@ class _Pendiente:
     hash_foto: str
     mtime: int | None
     size: int | None
+    # URL en Cloudinary de ESTA misma foto si ya se copió antes (rostro recuperado):
+    # no se vuelve a subir, solo se enlaza al trabajador.
+    foto_url_previa: str | None = None
 
 
 @dataclass
@@ -75,6 +82,7 @@ class SyncService:
         # Historial de auditoría: los cambios del sync quedan firmados por él (si quien
         # lo lanzó a mano no se indicó ya en la sesión).
         db.info.setdefault("auditoria", {"usuario": f"sync SYS21 ({disparado_por})"})
+        recuperar = self._toca_recuperar_rostros()
 
         for origen in objetivos:
             r = SyncOrigenResultado(origen=origen)
@@ -82,7 +90,7 @@ class SyncService:
                 # Una clasificación POR origen: puede crear áreas y, si el origen
                 # falla (rollback), su índice no debe arrastrar áreas que ya no existen.
                 clasificacion = ClasificacionAreas.construir(db)
-                self._sincronizar_origen(db, origen, clasificacion, r, solo_datos)
+                self._sincronizar_origen(db, origen, clasificacion, r, solo_datos, recuperar)
                 r.areas_creadas = clasificacion.areas_creadas
             except Exception as exc:  # noqa: BLE001 — un origen no debe tumbar al otro
                 db.rollback()
@@ -125,6 +133,7 @@ class SyncService:
         inicio = datetime.now(timezone.utc)
         objetivos = origenes or list(settings.sys21_urls.keys())
         resumen = SyncRunResponse(disparado_por="fotos", solo_datos=False, inicio=inicio)
+        recuperar = self._toca_recuperar_rostros()
 
         for origen in objetivos:
             r = SyncOrigenResultado(origen=origen)
@@ -134,7 +143,7 @@ class SyncService:
                 id_trab_map = {(row.id_emp, origen): row.id_trabajador for row in registrados}
                 estado_prev = {} if forzar else bulk_service.cargar_estado(db, origen)
                 r.leidos = len(candidatos)
-                self._procesar_fotos(db, origen, candidatos, id_trab_map, estado_prev, r)
+                self._procesar_fotos(db, origen, candidatos, id_trab_map, estado_prev, r, recuperar)
             except Exception as exc:  # noqa: BLE001 — un origen no debe tumbar al otro
                 db.rollback()
                 r.ok = False
@@ -161,6 +170,7 @@ class SyncService:
         clasificacion: ClasificacionAreas,
         r: SyncOrigenResultado,
         solo_datos: bool,
+        recuperar_rostros: bool = False,
     ) -> None:
         bulk_service.resetear_visto(db, origen)
         estado_prev = bulk_service.cargar_estado(db, origen)
@@ -235,7 +245,7 @@ class SyncService:
         # Fase de fotos (necesita el id_trabajador de TODOS los vistos).
         if not solo_datos:
             id_trab_map = bulk_service.cargar_id_trabajadores(db, origen)
-            self._procesar_fotos(db, origen, mapeados, id_trab_map, estado_prev, r)
+            self._procesar_fotos(db, origen, mapeados, id_trab_map, estado_prev, r, recuperar_rostros)
 
         # Desaparecidos → baja lógica.
         r.desaparecidos = bulk_service.soft_delete_no_vistos(db, origen)
@@ -306,6 +316,7 @@ class SyncService:
         id_trab_map: dict[tuple[str, str], int],
         estado_prev: dict[tuple[str, str], dict],
         r: SyncOrigenResultado,
+        recuperar_rostros: bool = False,
     ) -> None:
         try:
             sftp = FotoSFTPClient()
@@ -318,6 +329,14 @@ class SyncService:
             for lote in _chunks(mapeados, settings.SYNC_BATCH_SIZE):
                 a_reconocer: list[_Pendiente] = []
                 a_subir: list[tuple[str, bytes]] = []   # (id_emp, foto) aceptadas → Cloudinary
+                a_enlazar: dict[str, str] = {}          # id_emp → URL ya en Cloudinary (misma foto)
+
+                # Quiénes del lote tienen hoy embedding (1 consulta por lote, sin N+1).
+                # Solo hace falta en las corridas que recuperan rostros (madrugada).
+                con_embedding = self._ids_con_embedding(
+                    db, [i for i in (id_trab_map.get((m.id_emp, origen)) for m in lote) if i is not None]
+                ) if recuperar_rostros else set()
+                recuperar = 0
 
                 # A) stat + descarga + validación local (serial: SFTP no es thread-safe)
                 for m in lote:
@@ -335,8 +354,14 @@ class SyncService:
 
                     # Sin cambio de foto (mismo mtime/size) → no reprocesar. Si ya estaba
                     # aceptada pero aún no tiene copia en Cloudinary, solo se sube.
-                    if prev and prev["foto_mtime"] == mtime and prev["foto_size"] == size \
-                            and prev["estado_foto"] in ("ok", "pendiente"):
+                    # EXCEPCIÓN (solo de madrugada): 'ok' pero SIN embedding → se perdió el
+                    # rostro (el trabajador se borró en cascada y se re-insertó con otro id,
+                    # o se borró en el panel). Se reprocesa para volver a registrarlo solo.
+                    sin_cambio = bool(prev) and prev["foto_mtime"] == mtime \
+                        and prev["foto_size"] == size and prev["estado_foto"] in ("ok", "pendiente")
+                    perdio_rostro = recuperar_rostros and sin_cambio \
+                        and prev["estado_foto"] == "ok" and id_trab not in con_embedding
+                    if sin_cambio and not perdio_rostro:
                         if prev["estado_foto"] == "ok" and not prev.get("foto_url") \
                                 and cloudinary_service.activo:
                             data = sftp.descargar_por_id_emp(m.id_emp)
@@ -353,10 +378,20 @@ class SyncService:
                         r.fotos_pendientes += 1
                         continue
 
+                    h = hashing.hash_foto(data)
+                    url_previa = None
+                    if perdio_rostro:
+                        recuperar += 1
+                        if prev.get("foto_url") and prev.get("hash_foto") == h:
+                            url_previa = prev["foto_url"]
                     a_reconocer.append(_Pendiente(
                         mapeado=m, id_trabajador=id_trab, foto_bytes=data,
-                        hash_foto=hashing.hash_foto(data), mtime=mtime, size=size,
+                        hash_foto=h, mtime=mtime, size=size, foto_url_previa=url_previa,
                     ))
+
+                if recuperar:
+                    logger.info("Sync[%s]: %d trabajadores con foto 'ok' pero sin rostro → se reprocesan.",
+                                origen, recuperar)
 
                 # B) recognition en paralelo (I/O HTTP)
                 resultados: dict[int, dict | None] = {}
@@ -400,15 +435,54 @@ class SyncService:
                     self._actualizar_estado_foto(db, p.mapeado.id_emp, origen, "ok",
                                                  p.hash_foto, p.mtime, p.size, marca_ok=True)
                     r.fotos_ok += 1
-                    a_subir.append((p.mapeado.id_emp, p.foto_bytes))
+                    if p.foto_url_previa:
+                        a_enlazar[p.mapeado.id_emp] = p.foto_url_previa  # misma foto: no se re-sube
+                    else:
+                        a_subir.append((p.mapeado.id_emp, p.foto_bytes))
 
                 db.commit()
 
                 # D) copia en Cloudinary de las aceptadas (I/O en paralelo; si falla, la URL
                 #    queda NULL y se reintenta en la próxima corrida).
+                self._enlazar_fotos_previas(db, origen, a_enlazar)
                 self._subir_a_cloudinary(db, origen, a_subir, r)
         finally:
             sftp.cerrar()
+
+    @staticmethod
+    def _toca_recuperar_rostros() -> bool:
+        """¿La corrida que arranca AHORA cae en la ventana de recuperación (hora local)?
+        Se decide una vez al inicio: una corrida de las 3:00 que se alarga sigue recuperando."""
+        hora = datetime.now(ZoneInfo(settings.SYNC_TZ)).hour
+        toca = hora in settings.recuperar_rostros_horas
+        if toca:
+            logger.info("Sync: corrida de las %02d h → incluye recuperación de rostros perdidos.", hora)
+        return toca
+
+    @staticmethod
+    def _ids_con_embedding(db: Session, ids: list[int]) -> set[int]:
+        """De esos id_trabajador, cuáles tienen embedding (lo mismo que 'Rostro registrado')."""
+        if not ids:
+            return set()
+        return set(db.scalars(
+            select(Embedding.id_trabajador).where(Embedding.id_trabajador.in_(ids))
+        ).all())
+
+    @staticmethod
+    def _enlazar_fotos_previas(db: Session, origen: str, urls: dict[str, str]) -> None:
+        """Rostro recuperado con la MISMA foto que ya está en Cloudinary: no se re-sube, solo
+        se deja su URL en el trabajador si no la tiene (el re-insertado nace sin foto_url)."""
+        if not urls:
+            return
+        ahora = datetime.now(timezone.utc)
+        for id_emp, url in urls.items():
+            db.execute(
+                update(Trabajador)
+                .where(Trabajador.id_emp == id_emp, Trabajador.origen_nomina == origen,
+                       Trabajador.foto_url.is_(None))
+                .values(foto_url=url, foto_subida_en=ahora)
+            )
+        db.commit()
 
     def _subir_a_cloudinary(self, db: Session, origen: str, fotos: list[tuple[str, bytes]],
                             r: SyncOrigenResultado) -> None:
